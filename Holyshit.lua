@@ -70,6 +70,13 @@ local UNIT_FRAMES = {
     party3 = "PartyMemberFrame3", party4 = "PartyMemberFrame4",
 }
 
+local function IsSecret(v)
+    return issecretvalue and issecretvalue(v)
+end
+
+local combatOK = {}   -- guid -> true once UNIT_COMBAT gave a readable amount
+local lastHealth = {} -- guid -> health, fallback when combat amounts are secret
+
 local function RecordDamage(guid, amount)
     local list = damageLog[guid]
     if not list then list = {}; damageLog[guid] = list end
@@ -130,7 +137,8 @@ local function ShowDtps(frame, unit)
         local v = Dtps(guid)
         if v >= 0.5 and PlaceText(t, frame) then
             t:SetText(string.format("%.0f", v))
-            local secondsLeft = UnitHealth(unit) / v
+            local hp = UnitHealth(unit)
+            local secondsLeft = (not IsSecret(hp) and hp > 0) and hp / v or math.huge
             if secondsLeft <= 5 then t:SetTextColor(1, 0, 0)
             elseif secondsLeft <= 10 then t:SetTextColor(1, 1, 0)
             elseif secondsLeft <= 15 then t:SetTextColor(0, 1, 0)
@@ -167,6 +175,7 @@ local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("UNIT_COMBAT")
+frame:RegisterEvent("UNIT_HEALTH")
 frame:RegisterEvent("UNIT_POWER_UPDATE")
 
 frame:SetScript("OnEvent", function(_, event, ...)
@@ -182,10 +191,29 @@ frame:SetScript("OnEvent", function(_, event, ...)
         playerGUID = UnitGUID("player")
     elseif event == "UNIT_COMBAT" then
         local unit, action, _, amount = ...
-        if action == "WOUND" and amount then
+        if not IsSecret(action) and action == "WOUND" then
             if unit == "player" then OnDamageTaken() end
+            if amount and not IsSecret(amount) then
+                local guid = UnitGUID(unit)
+                if guid then
+                    combatOK[guid] = true
+                    RecordDamage(guid, amount)
+                end
+            end
+        end
+    elseif event == "UNIT_HEALTH" then
+        local unit = ...
+        if unit == "player" or (unit and (unit:find("^party%d") or unit:find("^raid%d"))) then
             local guid = UnitGUID(unit)
-            if guid then RecordDamage(guid, amount) end
+            local hp = UnitHealth(unit)
+            if guid and not IsSecret(guid) and not IsSecret(hp) then
+                local old = lastHealth[guid]
+                lastHealth[guid] = hp
+                if old and hp < old and not combatOK[guid] then
+                    RecordDamage(guid, old - hp)
+                    if unit == "player" then OnDamageTaken() end
+                end
+            end
         end
     elseif event == "UNIT_POWER_UPDATE" then
         if ... == "player" then CheckMana() end
