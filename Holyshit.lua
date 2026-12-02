@@ -1,7 +1,7 @@
 local ADDON_NAME = ...
 local COOLDOWN = 60
-local ATTACKED_MSG = "Help! I'm getting attacked!"
-local MANA_MSG = "I'm out of mana."
+local ATTACKED_MSG = "Help! I'm under attack!"
+local MANA_MSG = "I'm out of Mojo!"
 
 local HEAL_SPELL = "Heal"
 
@@ -241,4 +241,13 @@ SlashCmdList["HOLYSHIT"] = function(msg)
     local cost = HealCost()
     print("|cff00ff00Holyshit|r: attacked/mana messages repeat at most every " .. COOLDOWN .. "s. Heal cost: " .. (cost or "unknown"))
     print("  /holyshit dtps - toggle damage per second on unit frames (currently " .. (HolyshitDB.dtps and "on" or "off") .. ")")
+end
+
+-- Manual triggers, ignoring the cooldowns.
+SLASH_HOLYSHITFLEE1 = "/flee"
+SlashCmdList["HOLYSHITFLEE"] = function() SendChatMessage(ATTACKED_MSG, "YELL") end
+
+SLASH_HOLYSHITOOM1 = "/oom"
+SlashCmdList["HOLYSHITOOM"] = function()
+    SendChatMessage(MANA_MSG, IsInGroup() and "PARTY" or "SAY")
 end
