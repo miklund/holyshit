@@ -35,11 +35,15 @@ local function HealCost()
     return spellID and PowerCost(spellID)
 end
 
+local IsSecret
+
 local function CheckMana()
     if not InDungeon() or UnitPowerType("player") ~= 0 then return end
     local cost = HealCost()
     if not cost then return end
-    if UnitPower("player", 0) < cost then
+    local power = UnitPower("player", 0)
+    if IsSecret(power) or IsSecret(cost) then return end
+    if power < cost then
         if not outOfMana and GetTime() - lastMana >= COOLDOWN then
             outOfMana = true
             lastMana = GetTime()
@@ -58,7 +62,7 @@ local function OnDamageTaken()
     end
 end
 
-local function IsSecret(v)
+function IsSecret(v)
     return issecretvalue and issecretvalue(v)
 end
 
