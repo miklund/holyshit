@@ -6,7 +6,6 @@ local MANA_MSG = "I'm out of Mojo!"
 local HEAL_SPELL = "Heal"
 
 local lastAttacked, lastMana = 0, 0
-local playerGUID
 local outOfMana = false
 
 local function InDungeon()
@@ -59,161 +58,139 @@ local function OnDamageTaken()
     end
 end
 
--- Damage taken per second (DTPS) shown on the unit frames.
-local DTPS_WINDOW = 8
-local DTPS_MIN_SPAN = 1
-local damageLog = {} -- guid -> { {time, amount}, ... }
-local dtpsTexts = {}
+local function IsSecret(v)
+    return issecretvalue and issecretvalue(v)
+end
+
+-- Mob count: how many hostile mobs (with a visible nameplate) are targeting each group member.
+local SKULL = "Interface\\TargetingFrame\\UI-TargetingFrame-Skull"
+local badges = {} -- frame -> { icon, text }
+local counts = {} -- unit token -> number of mobs
+
+-- Own frame parented to UIParent so Blizzard's secure frames are never modified (avoids taint).
+local overlay = CreateFrame("Frame", nil, UIParent)
+overlay:SetAllPoints(UIParent)
+overlay:SetFrameStrata("HIGH")
+
+local function GetBadge(frame)
+    local b = badges[frame]
+    if not b then
+        local icon = overlay:CreateTexture(nil, "OVERLAY", nil, 1)
+        icon:SetSize(16, 16)
+        icon:SetTexture(SKULL)
+        local text = overlay:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+        text:SetPoint("CENTER", icon, "CENTER", 0, 0)
+        b = { icon = icon, text = text }
+        badges[frame] = b
+    end
+    return b
+end
+
+-- Absolute positioning; the badge is never anchored to Blizzard's protected frames.
+local function PlaceBadge(b, frame)
+    local right, top = frame:GetRight(), frame:GetTop()
+    if not right then return false end
+    local ratio = frame:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    b.icon:ClearAllPoints()
+    b.icon:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", (right - 2) * ratio, (top - 2) * ratio)
+    return true
+end
+
+local function ShowBadge(frame, unit)
+    local b = GetBadge(frame)
+    local n = unit and counts[unit] or 0
+    if n > 0 and frame:IsVisible() and PlaceBadge(b, frame) then
+        b.icon:Show()
+        b.text:SetText(n)
+        b.text:Show()
+    else
+        b.icon:Hide()
+        b.text:Hide()
+    end
+end
+
+local function GroupUnits()
+    local units = { "player" }
+    local prefix, n = "party", GetNumSubgroupMembers()
+    if IsInRaid() then prefix, n = "raid", GetNumGroupMembers() end
+    for i = 1, n do units[#units + 1] = prefix .. i end
+    return units
+end
+
+local function CountMobs()
+    wipe(counts)
+    if not IsInGroup() then return end
+    local units = GroupUnits()
+    for i = 1, 40 do
+        local np = "nameplate" .. i
+        if UnitExists(np) then
+            local ok, targeted = pcall(function()
+                if not UnitCanAttack("player", np) or UnitIsDead(np) then return nil end
+                local target = np .. "target"
+                if not UnitExists(target) then return nil end
+                for _, u in ipairs(units) do
+                    local same = UnitIsUnit(target, u)
+                    if not IsSecret(same) and same then return u end
+                end
+            end)
+            if ok and targeted then counts[targeted] = (counts[targeted] or 0) + 1 end
+        end
+    end
+end
+
 local UNIT_FRAMES = {
     player = "PlayerFrame",
     party1 = "PartyMemberFrame1", party2 = "PartyMemberFrame2",
     party3 = "PartyMemberFrame3", party4 = "PartyMemberFrame4",
 }
 
-local function IsSecret(v)
-    return issecretvalue and issecretvalue(v)
-end
-
-local combatOK = {}   -- guid -> true once UNIT_COMBAT gave a readable amount
-local lastHealth = {} -- guid -> health, fallback when combat amounts are secret
-
-local function RecordDamage(guid, amount)
-    local list = damageLog[guid]
-    if not list then list = {}; damageLog[guid] = list end
-    list[#list + 1] = { GetTime(), amount }
-end
-
-local function Dtps(guid)
-    local list = damageLog[guid]
-    if not list then return 0 end
-    local cutoff, total, kept = GetTime() - DTPS_WINDOW, 0, {}
-    for _, e in ipairs(list) do
-        if e[1] >= cutoff then
-            total = total + e[2]
-            kept[#kept + 1] = e
-        end
-    end
-    damageLog[guid] = kept
-    if #kept == 0 then return 0 end
-    -- Divide by time since the first hit so a fresh burst is not diluted by the full window.
-    local span = math.min(DTPS_WINDOW, math.max(DTPS_MIN_SPAN, GetTime() - kept[1][1]))
-    return total / span
-end
-
--- Own frame parented to UIParent so Blizzard's secure frames are never modified (avoids taint).
-local overlay = CreateFrame("Frame", nil, UIParent)
-if overlay then
-    overlay:SetAllPoints(UIParent)
-    overlay:SetFrameStrata("HIGH")
-end
-
-local function GetDtpsText(frame)
-    local t = dtpsTexts[frame]
-    if not t then
-        t = overlay:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        dtpsTexts[frame] = t
-    end
-    return t
-end
-
--- Positioned with absolute coordinates; text is never anchored to Blizzard's protected frames.
-local function PlaceText(t, frame)
-    local left, right, top, bottom = frame:GetLeft(), frame:GetRight(), frame:GetTop(), frame:GetBottom()
-    if not left then return false end
-    local ratio = frame:GetEffectiveScale() / UIParent:GetEffectiveScale()
-    t:ClearAllPoints()
-    if (frame:GetName() or ""):find("^Compact") then
-        t:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", (right - 3) * ratio, (bottom + 3) * ratio)
-    else
-        t:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", (left + right) / 2 * ratio, (top - 2) * ratio)
-    end
-    return true
-end
-
-local function ShowDtps(frame, unit)
-    local t = GetDtpsText(frame)
-    local guid = unit and UnitGUID(unit)
-    if HolyshitDB.dtps and guid and IsInGroup() and frame:IsVisible() then
-        local v = Dtps(guid)
-        if v >= 0.5 and PlaceText(t, frame) then
-            t:SetText(string.format("%.0f", v))
-            local hp = UnitHealth(unit)
-            local secondsLeft = (not IsSecret(hp) and hp > 0) and hp / v or math.huge
-            if secondsLeft <= 5 then t:SetTextColor(1, 0, 0)
-            elseif secondsLeft <= 10 then t:SetTextColor(1, 1, 0)
-            elseif secondsLeft <= 15 then t:SetTextColor(0, 1, 0)
-            else t:SetTextColor(1, 1, 1) end
-            return
-        end
-    end
-    t:SetText("")
-end
-
-local function UpdateDtps()
+local function UpdateBadges()
+    CountMobs()
     for unit, name in pairs(UNIT_FRAMES) do
         local f = _G[name]
-        if f then ShowDtps(f, unit) end
+        if f then ShowBadge(f, unit) end
     end
     -- Blizzard raid-style frames (party and raid)
     for i = 1, 5 do
         local f = _G["CompactPartyFrameMember" .. i]
-        if f then ShowDtps(f, f.displayedUnit or f.unit) end
+        if f then ShowBadge(f, f.displayedUnit or f.unit) end
     end
     for i = 1, 40 do
         local f = _G["CompactRaidFrame" .. i]
-        if f then ShowDtps(f, f.displayedUnit or f.unit) end
+        if f then ShowBadge(f, f.displayedUnit or f.unit) end
     end
     for g = 1, 8 do
         for m = 1, 5 do
             local f = _G["CompactRaidGroup" .. g .. "Member" .. m]
-            if f then ShowDtps(f, f.displayedUnit or f.unit) end
+            if f then ShowBadge(f, f.displayedUnit or f.unit) end
         end
     end
 end
 
+local lastHealth
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
-frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("UNIT_COMBAT")
-frame:RegisterEvent("UNIT_HEALTH")
+frame:RegisterUnitEvent("UNIT_HEALTH", "player")
 frame:RegisterEvent("UNIT_POWER_UPDATE")
 
 frame:SetScript("OnEvent", function(_, event, ...)
     if event == "ADDON_LOADED" then
         if ... == ADDON_NAME then
             HolyshitDB = HolyshitDB or {}
-            if HolyshitDB.dtps == nil then HolyshitDB.dtps = true end
             local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
             local version = getMeta and getMeta(ADDON_NAME, "Version") or "?"
             print("|cff00ff00Holyshit|r " .. version .. " loaded. Type /holyshit.")
         end
-    elseif event == "PLAYER_LOGIN" then
-        playerGUID = UnitGUID("player")
     elseif event == "UNIT_COMBAT" then
-        local unit, action, _, amount = ...
-        if not IsSecret(action) and action == "WOUND" then
-            if unit == "player" then OnDamageTaken() end
-            if amount and not IsSecret(amount) then
-                local guid = UnitGUID(unit)
-                if guid then
-                    combatOK[guid] = true
-                    RecordDamage(guid, amount)
-                end
-            end
-        end
+        local unit, action = ...
+        if unit == "player" and not IsSecret(action) and action == "WOUND" then OnDamageTaken() end
     elseif event == "UNIT_HEALTH" then
-        local unit = ...
-        if unit == "player" or (unit and (unit:find("^party%d") or unit:find("^raid%d"))) then
-            local guid = UnitGUID(unit)
-            local hp = UnitHealth(unit)
-            if guid and not IsSecret(guid) and not IsSecret(hp) then
-                local old = lastHealth[guid]
-                lastHealth[guid] = hp
-                if old and hp < old and not combatOK[guid] then
-                    RecordDamage(guid, old - hp)
-                    if unit == "player" then OnDamageTaken() end
-                end
-            end
+        -- Fallback when combat details are hidden: a health drop means damage taken.
+        local hp = UnitHealth("player")
+        if not IsSecret(hp) then
+            if lastHealth and hp < lastHealth then OnDamageTaken() end
+            lastHealth = hp
         end
     elseif event == "UNIT_POWER_UPDATE" then
         if ... == "player" then CheckMana() end
@@ -223,24 +200,16 @@ end)
 local elapsedSum = 0
 frame:SetScript("OnUpdate", function(_, elapsed)
     elapsedSum = elapsedSum + elapsed
-    if elapsedSum >= 0.5 then
+    if elapsedSum >= 0.3 then
         elapsedSum = 0
-        if HolyshitDB then UpdateDtps() end
+        UpdateBadges()
     end
 end)
 
 SLASH_HOLYSHIT1 = "/holyshit"
-SlashCmdList["HOLYSHIT"] = function(msg)
-    msg = (msg or ""):lower()
-    if msg == "dtps" then
-        HolyshitDB.dtps = not HolyshitDB.dtps
-        print("|cff00ff00Holyshit|r: damage per second display " .. (HolyshitDB.dtps and "on" or "off"))
-        UpdateDtps()
-        return
-    end
+SlashCmdList["HOLYSHIT"] = function()
     local cost = HealCost()
     print("|cff00ff00Holyshit|r: attacked/mana messages repeat at most every " .. COOLDOWN .. "s. Heal cost: " .. (cost or "unknown"))
-    print("  /holyshit dtps - toggle damage per second on unit frames (currently " .. (HolyshitDB.dtps and "on" or "off") .. ")")
 end
 
 -- Manual triggers, ignoring the cooldowns.
