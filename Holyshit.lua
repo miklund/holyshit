@@ -39,6 +39,10 @@ local IsSecret
 
 local function CheckMana()
     if not InDungeon() or UnitPowerType("player") ~= 0 then return end
+    if not UnitAffectingCombat("player") then
+        outOfMana = false
+        return
+    end
     local cost = HealCost()
     if not cost then return end
     local power = UnitPower("player", 0)
