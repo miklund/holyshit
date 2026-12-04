@@ -37,17 +37,30 @@ end
 
 local IsSecret
 
+-- True when Heal can't be cast for lack of mana (nil if unknown). Uses the game's own
+-- usability flag, since the mana numbers themselves can be secret values.
+local function NotEnoughMana()
+    if C_Spell and C_Spell.IsSpellUsable then
+        local _, insufficient = C_Spell.IsSpellUsable(HEAL_SPELL)
+        if not IsSecret(insufficient) then return insufficient and true or false end
+    elseif IsUsableSpell then
+        local _, insufficient = IsUsableSpell(HEAL_SPELL)
+        if not IsSecret(insufficient) then return insufficient and true or false end
+    end
+    local cost, power = HealCost(), UnitPower("player", 0)
+    if not cost or IsSecret(cost) or IsSecret(power) then return nil end
+    return power < cost
+end
+
 local function CheckMana()
     if not InDungeon() or UnitPowerType("player") ~= 0 then return end
     if not UnitAffectingCombat("player") then
         outOfMana = false
         return
     end
-    local cost = HealCost()
-    if not cost then return end
-    local power = UnitPower("player", 0)
-    if IsSecret(power) or IsSecret(cost) then return end
-    if power < cost then
+    local low = NotEnoughMana()
+    if low == nil then return end
+    if low then
         if not outOfMana and GetTime() - lastMana >= COOLDOWN then
             outOfMana = true
             lastMana = GetTime()
@@ -58,11 +71,16 @@ local function CheckMana()
     end
 end
 
+local lastFalling = 0
+local FALL_GRACE = 1
+
 local function OnDamageTaken()
     if not InDungeon() then return end
+    if GetTime() - lastFalling < FALL_GRACE then return end -- fall damage doesn't count
     if GetTime() - lastAttacked >= COOLDOWN then
         lastAttacked = GetTime()
         SendChatMessage(ATTACKED_MSG, "YELL")
+        DoEmote("HELPME")
     end
 end
 
@@ -125,25 +143,47 @@ local function GroupUnits()
     return units
 end
 
+local stats = { plates = 0, secret = 0, counted = 0 }
+
+-- Returns the group unit this nameplate's mob is targeting, nil if none, or false if unreadable (secret).
+local function TargetedUnit(np, units)
+    local canAttack, dead = UnitCanAttack("player", np), UnitIsDead(np)
+    if IsSecret(canAttack) or IsSecret(dead) then return false end
+    if not canAttack or dead then return nil end
+    local target = np .. "target"
+    local exists = UnitExists(target)
+    if IsSecret(exists) then return false end
+    if not exists then return nil end
+    for _, u in ipairs(units) do
+        local same = UnitIsUnit(target, u)
+        if IsSecret(same) then return false end
+        if same then return u end
+    end
+end
+
 local function CountMobs()
-    wipe(counts)
-    if not IsInGroup() then return end
+    stats.plates, stats.secret, stats.counted = 0, 0, 0
+    if not IsInGroup() then wipe(counts) return end
     local units = GroupUnits()
+    local new = {}
     for i = 1, 40 do
         local np = "nameplate" .. i
-        if UnitExists(np) then
-            local ok, targeted = pcall(function()
-                if not UnitCanAttack("player", np) or UnitIsDead(np) then return nil end
-                local target = np .. "target"
-                if not UnitExists(target) then return nil end
-                for _, u in ipairs(units) do
-                    local same = UnitIsUnit(target, u)
-                    if not IsSecret(same) and same then return u end
-                end
-            end)
-            if ok and targeted then counts[targeted] = (counts[targeted] or 0) + 1 end
+        local exists = UnitExists(np)
+        if exists and not IsSecret(exists) then
+            stats.plates = stats.plates + 1
+            local ok, targeted = pcall(TargetedUnit, np, units)
+            if not ok or targeted == false then
+                stats.secret = stats.secret + 1
+            elseif targeted then
+                new[targeted] = (new[targeted] or 0) + 1
+                stats.counted = stats.counted + 1
+            end
         end
     end
+    -- Keep the previous counts if nothing could be read, rather than blanking the badges.
+    if stats.plates > 0 and stats.secret == stats.plates then return end
+    wipe(counts)
+    for u, n in pairs(new) do counts[u] = n end
 end
 
 local UNIT_FRAMES = {
@@ -207,6 +247,7 @@ end)
 
 local elapsedSum = 0
 frame:SetScript("OnUpdate", function(_, elapsed)
+    if IsFalling() then lastFalling = GetTime() end
     elapsedSum = elapsedSum + elapsed
     if elapsedSum >= 0.3 then
         elapsedSum = 0
@@ -215,14 +256,21 @@ frame:SetScript("OnUpdate", function(_, elapsed)
 end)
 
 SLASH_HOLYSHIT1 = "/holyshit"
-SlashCmdList["HOLYSHIT"] = function()
+SlashCmdList["HOLYSHIT"] = function(msg)
     local cost = HealCost()
+    if msg == "debug" then
+        print(("|cff00ff00Holyshit|r mobs: %d nameplates, %d unreadable, %d counted"):format(stats.plates, stats.secret, stats.counted))
+        return
+    end
     print("|cff00ff00Holyshit|r: attacked/mana messages repeat at most every " .. COOLDOWN .. "s. Heal cost: " .. (cost or "unknown"))
 end
 
 -- Manual triggers, ignoring the cooldowns.
 SLASH_HOLYSHITFLEE1 = "/flee"
-SlashCmdList["HOLYSHITFLEE"] = function() SendChatMessage(ATTACKED_MSG, "YELL") end
+SlashCmdList["HOLYSHITFLEE"] = function()
+    SendChatMessage(ATTACKED_MSG, "YELL")
+    DoEmote("HELPME")
+end
 
 SLASH_HOLYSHITOOM1 = "/oom"
 SlashCmdList["HOLYSHITOOM"] = function()
