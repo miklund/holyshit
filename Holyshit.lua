@@ -65,6 +65,7 @@ local function CheckMana()
             outOfMana = true
             lastMana = GetTime()
             SendChatMessage(MANA_MSG, "PARTY")
+            DoEmote("OOM")
         end
     else
         outOfMana = false
@@ -275,4 +276,5 @@ end
 SLASH_HOLYSHITOOM1 = "/oom"
 SlashCmdList["HOLYSHITOOM"] = function()
     SendChatMessage(MANA_MSG, IsInGroup() and "PARTY" or "SAY")
+    DoEmote("OOM")
 end
