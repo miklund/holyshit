@@ -204,6 +204,90 @@ frame:SetScript("OnUpdate", function(_, elapsed)
     end
 end)
 
+-- Shadow Word: Death safety marker: the caster takes damage equal to what it deals, so it is
+-- only safe when it kills the current target. Unsafe shows a big red X on the spell's button.
+local SWD_NAME = "Shadow Word: Death"
+local SWD_BUTTONS = { "ActionButton", "MultiBarBottomLeftButton", "MultiBarBottomRightButton",
+    "MultiBarRightButton", "MultiBarLeftButton" }
+local swdMarks = {}
+
+local function SpellIDByName(name)
+    if C_Spell and C_Spell.GetSpellInfo then
+        local info = C_Spell.GetSpellInfo(name)
+        return info and info.spellID
+    end
+    return GetSpellInfo and select(7, GetSpellInfo(name))
+end
+
+local function SwdMinDamage()
+    local id = SpellIDByName(SWD_NAME)
+    if not id then return nil, false end
+    local getDesc = (C_Spell and C_Spell.GetSpellDescription) or GetSpellDescription
+    local desc = getDesc and getDesc(id)
+    if not desc or IsSecret(desc) then return nil, true end
+    local low = desc:match("(%d+) to %d+") or desc:match("%d+")
+    return tonumber(low), true
+end
+
+-- Returns true (safe: guaranteed kill), false (unsafe) or nil (unknown / spell not known).
+local function SwdSafe()
+    local minDamage, known = SwdMinDamage()
+    if not known then return nil end
+    if not minDamage then return nil end
+    if not UnitExists("target") or not UnitCanAttack("player", "target") then return false end
+    local hp = UnitHealth("target")
+    if IsSecret(hp) then return nil end
+    return minDamage >= hp
+end
+
+local function SwdMark(button)
+    local mark = swdMarks[button]
+    if not mark then
+        mark = CreateFrame("Frame", nil, UIParent)
+        mark:SetFrameStrata("FULLSCREEN")
+        mark:SetAllPoints(button)
+        mark.text = mark:CreateFontString(nil, "OVERLAY")
+        mark.text:SetFont(STANDARD_TEXT_FONT, 40, "THICKOUTLINE")
+        mark.text:SetPoint("CENTER")
+        mark.text:SetText("X")
+        mark.text:SetTextColor(1, 0, 0)
+        swdMarks[button] = mark
+    end
+    return mark
+end
+
+local function UpdateSwdMarks()
+    local safe = SwdSafe()
+    for _, prefix in ipairs(SWD_BUTTONS) do
+        for i = 1, 12 do
+            local button = _G[prefix .. i]
+            if button then
+                local show = false
+                if safe == false and button:IsVisible() and button.action and HasAction(button.action) then
+                    local kind, id = GetActionInfo(button.action)
+                    show = kind == "spell" and id and not IsSecret(id) and SpellName(id) == SWD_NAME
+                end
+                if show then
+                    local mark = SwdMark(button)
+                    mark:SetAllPoints(button)
+                    mark:Show()
+                elseif swdMarks[button] then
+                    swdMarks[button]:Hide()
+                end
+            end
+        end
+    end
+end
+
+local swdElapsed = 0
+frame:HookScript("OnUpdate", function(_, elapsed)
+    swdElapsed = swdElapsed + elapsed
+    if swdElapsed >= 0.2 then
+        swdElapsed = 0
+        UpdateSwdMarks()
+    end
+end)
+
 SLASH_HOLYSHIT1 = "/holyshit"
 SlashCmdList["HOLYSHIT"] = function()
     local cost = HealCost()
